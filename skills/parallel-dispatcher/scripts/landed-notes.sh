@@ -24,17 +24,31 @@ head_ref="origin/$(main_branch)"
 self="$runs_dir/$(basename "$run_file")"
 git -C "$ROOT" cat-file -e "$base^{commit}" 2>/dev/null || { echo "error: unknown base commit: $base" >&2; exit 2; }
 
+# Landed since base = reachable from head_ref but not from base. One rev-list
+# and one cat-file --batch-check for all records instead of two merge-base
+# calls per record (the runs dir grows without bound).
+declare -A landed=()
+while read -r c; do landed["$c"]=1; done < <(git -C "$ROOT" rev-list "$base..$head_ref")
+merged="$(run_index | awk -F$'\037' -v self="$self" '$1 != self && $8 != ""')"
+declare -A full_of=()
+if [ -n "$merged" ]; then
+  n=0
+  while read -r full type; do
+    n=$((n + 1))
+    [ "$type" = "commit" ] && full_of["$n"]="$full"
+  done < <(awk -F$'\037' '{ print $8 "^{commit}" }' <<<"$merged" |
+    git -C "$ROOT" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null)
+fi
+
 urgent=0
-for f in "$RUNS_DIR"/*.md; do
-  [ -e "$f" ] && [ "$f" != "$self" ] || continue
-  sha="$(field "$f" merged)"
-  [ -n "$sha" ] || continue
-  git -C "$ROOT" merge-base --is-ancestor "$sha" "$head_ref" 2>/dev/null || continue
-  git -C "$ROOT" merge-base --is-ancestor "$sha" "$base" && continue
-  docs="$(field "$f" docs)"
-  issue="$(field "$f" issue)"
-  if [ -n "$issue" ]; then label="#$issue"; else label="$(field "$f" kind)"; fi
+n=0
+while IFS=$'\037' read -r f status kind slot b issue attempts sha docs task; do
+  [ -n "$f" ] || continue
+  n=$((n + 1))
+  full="${full_of[$n]:-}"
+  [ -n "$full" ] && [ -n "${landed[$full]:-}" ] || continue
+  if [ -n "$issue" ]; then label="#$issue"; else label="$kind"; fi
   echo "landed: $label ${sha:0:9} docs=${docs:-none}"
   case "$docs" in urgent*) urgent=$((urgent + 1)) ;; esac
-done
+done <<<"$merged"
 echo "urgent: $urgent"

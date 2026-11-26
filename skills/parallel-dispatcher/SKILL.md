@@ -266,3 +266,7 @@ it sits on a main that passed the workers' checks.
 15–30 minutes. Each tick is a cheap state check plus slot fill; the work runs
 in the background workers. Scout shares the decision lock but blocks on any
 FRESH dispatch run, so with busy slots it rarely gets a turn.
+
+## Notes
+
+- Records are never pruned (`runs/` grew to ~1,300 in two months). State checks read them with one `awk` pass (`run_index`) and two git calls, so size no longer matters for speed (2026-11-26: ~2 min → ~4 s). Still to do: archive `completed` / `abandoned` records older than ~7 days into `runs/archive/` (the scripts read only `runs/*.md`; `landed-notes.sh` and standup may need the archive too).

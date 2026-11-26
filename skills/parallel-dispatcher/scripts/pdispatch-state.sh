@@ -32,17 +32,12 @@ echo "stale_after_minutes: $DISPATCH_STALE_MINUTES"
 bash "$here/land-lock.sh" status "$STATE_DIR"
 
 now="$(date -u +%s)"
+index="$(run_index)"
 declare -A branch_has_record=()
 found=0
-for f in "$RUNS_DIR"/*.md; do
-  [ -e "$f" ] || continue
-  b="$(field "$f" branch)"
+while IFS=$'\037' read -r f status kind slot b issue attempts merged docs task; do
+  [ -n "$f" ] || continue
   [ -n "$b" ] && branch_has_record["$b"]=1
-  status="$(field "$f" status)"
-  kind="$(field "$f" kind)"
-  slot="$(field "$f" slot)"
-  task="$(field "$f" task)"
-  issue="$(field "$f" issue)"
   case "$status" in
     running)
       found=1
@@ -50,21 +45,21 @@ for f in "$RUNS_DIR"/*.md; do
       age=$(( (now - $(stat -c %Y "$f")) / 60 ))
       [ "$age" -lt 0 ] && age=0
       if [ "$age" -ge "$DISPATCH_STALE_MINUTES" ]; then state=STALE; else state=FRESH; fi
-      echo "run: $state kind=$kind issue=$issue slot=$slot age_min=$age attempts=$(field "$f" attempts) file=$f branch=$b task=$task"
+      echo "run: $state kind=$kind issue=$issue slot=$slot age_min=$age attempts=$attempts file=$f branch=$b task=$task"
       ;;
     blocked|failed)
       found=1
       echo "run: ${status^^} kind=$kind issue=$issue slot=$slot file=$f branch=$b task=$task (holds its slot until set to abandoned)"
       ;;
   esac
-done
+done <<<"$index"
 [ "$found" -eq 1 ] || echo "run: none active"
 
 # Slots: status only; ensure-slots.sh is what repairs them.
 git -C "$ROOT" worktree prune
 for n in $(seq 1 "$DISPATCH_SLOTS"); do
   p="$(slot_path "$n")"
-  if owner="$(slot_owner "$n")"; then
+  if owner="$(slot_owner "$n" "$index")"; then
     echo "slot: $n busy ${owner%% *} run=${owner#* }"
   elif [ ! -d "$p" ]; then
     echo "slot: $n missing"
@@ -83,23 +78,40 @@ if [ ! -f "$WATERMARK_FILE" ]; then
 fi
 wm="$(cat "$WATERMARK_FILE")"
 echo "docs_watermark: $(git -C "$ROOT" rev-parse --short "$wm")"
+# Two git calls for all records (not two per record): resolve every merged sha
+# with one cat-file --batch-check, and load the watermark's ancestry once; a run
+# is pending when its commit is not an ancestor of the watermark. The full walk
+# is deliberate: `rev-list <shas> ^wm` is date-based and misreports on clock skew.
 pending=0
-for f in "$RUNS_DIR"/*.md; do
-  [ -e "$f" ] || continue
-  [ "$(field "$f" status)" = "completed" ] || continue
-  [ "$(field "$f" kind)" = "task" ] || continue
-  sha="$(field "$f" merged)"
-  if [ -z "$sha" ] || ! git -C "$ROOT" cat-file -e "$sha^{commit}" 2>/dev/null; then
+completed="$(awk -F$'\037' '$2 == "completed" && $3 == "task"' <<<"$index")"
+declare -A covered=()
+while read -r c; do covered["$c"]=1; done < <(git -C "$ROOT" rev-list "$wm")
+declare -A resolved=() # line number in $completed -> full sha
+if [ -n "$completed" ]; then
+  # batch-check prints one line per input, in order: "<full sha> commit", or
+  # "<input> missing" / "<input> ambiguous". Empty merged: maps to "-" (missing).
+  n=0
+  while read -r full type; do
+    n=$((n + 1))
+    [ "$type" = "commit" ] && resolved["$n"]="$full"
+  done < <(awk -F$'\037' '{ print ($8 == "" ? "-" : $8) "^{commit}" }' <<<"$completed" |
+    git -C "$ROOT" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null)
+fi
+n=0
+while IFS=$'\037' read -r f status kind slot b issue attempts sha docs task; do
+  [ -n "$f" ] || continue
+  n=$((n + 1))
+  full="${resolved[$n]:-}"
+  if [ -z "$sha" ] || [ -z "$full" ]; then
     echo "warn: completed run has no resolvable merged: sha file=$f"
     continue
   fi
-  git -C "$ROOT" merge-base --is-ancestor "$sha" "$wm" && continue
+  [ -n "${covered[$full]:-}" ] && continue
   pending=$((pending + 1))
-  docs="$(field "$f" docs)"
   case "$docs" in
-    urgent*) echo "docs_urgent: file=$f sha=${sha:0:9} note=${docs#urgent}" ;;
+    urgent*) echo "docs_urgent: file=$f sha=${full:0:9} note=${docs#urgent}" ;;
   esac
-done
+done <<<"$completed"
 echo "docs_pending: $pending every=$DISPATCH_DOCS_EVERY"
 
 # Branches with work but no run record: abandoned by a dispatcher that died

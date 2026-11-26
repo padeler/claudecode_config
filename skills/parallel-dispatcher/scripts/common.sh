@@ -87,17 +87,36 @@ slot_path() { echo "$DISPATCH_SLOTS_DIR/$1"; }
 
 # Statuses that keep a slot reserved. blocked/failed hold it so the user can
 # inspect the work; setting the record to `abandoned` frees it.
+# Optional second arg: a prebuilt run_index, so callers checking every slot read
+# the records once. awk reads all input (no early exit), so no SIGPIPE under
+# pipefail.
 slot_owner() {
-  local n="$1" f status
-  for f in "$RUNS_DIR"/*.md; do
-    [ -e "$f" ] || continue
-    [ "$(field "$f" slot)" = "$n" ] || continue
-    status="$(field "$f" status)"
-    case "$status" in
-      running|blocked|failed) echo "$status $f"; return 0 ;;
-    esac
-  done
-  return 1
+  local n="$1" index="${2-}" line
+  [ -n "$index" ] || index="$(run_index)"
+  line="$(awk -F$'\037' -v n="$n" '!found && $4 == n && ($2 == "running" || $2 == "blocked" || $2 == "failed") { print $2 " " $1; found = 1 }' <<<"$index")"
+  [ -n "$line" ] || return 1
+  echo "$line"
+}
+
+# One line per run record, fields separated by \037 (unit separator):
+# file status kind slot branch issue attempts merged docs task
+# Same value rule as `field` (first "key:" line in the file), but one awk
+# process for all records instead of a sed | head pair per field: the runs dir
+# grows without bound, and per-field forks made state checks take minutes.
+run_index() {
+  local files=("$RUNS_DIR"/*.md)
+  [ -e "${files[0]}" ] || return 0
+  awk -v OFS=$'\037' '
+    function flush() {
+      if (file != "") print file, v["status"], v["kind"], v["slot"], v["branch"], v["issue"], v["attempts"], v["merged"], v["docs"], v["task"]
+    }
+    FNR == 1 { flush(); file = FILENAME; split("", v) }
+    match($0, /^(status|kind|slot|branch|issue|attempts|merged|docs|task):/) {
+      k = substr($0, 1, RLENGTH - 1)
+      if (!(k in v)) { val = substr($0, RLENGTH + 1); sub(/^[[:space:]]+/, "", val); v[k] = val }
+    }
+    END { flush() }
+  ' "${files[@]}"
 }
 
 is_registered_worktree() {
