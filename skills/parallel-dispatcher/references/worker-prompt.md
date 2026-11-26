@@ -138,10 +138,21 @@ dead ends and conflict resolutions, not just successes.
       worker lands, printing who holds the lock. Exit 1 = still held; log the
       holder and call it again. While holding the lock during long test runs,
       re-run `acquire` every few minutes so the lock is not reclaimed as stale.
-   2. `git fetch origin && git rebase origin/{{MAIN_BRANCH}}`.
-   3. **Clean rebase:** run the checks again (a clean rebase can still break
-      the build — another change may conflict semantically), then
-      `git push origin HEAD:{{MAIN_BRANCH}}`,
+   2. Note `TESTED_BASE` = the base your last passing full check ran on
+      (`git merge-base HEAD origin/{{MAIN_BRANCH}}` before this fetch; keep
+      the SHA), then `git fetch origin && git rebase origin/{{MAIN_BRANCH}}`.
+   3. **Clean rebase:** re-check only what landed since `TESTED_BASE`
+      (`git diff --name-only TESTED_BASE origin/{{MAIN_BRANCH}}`) — the lock is
+      held, so keep it short:
+      - **Nothing but docs landed** (only `*.md`, `docs/`, `.claude/`):
+        no re-run; push.
+      - **Code landed**: run only the checks covering it — the test projects
+        of the changed modules and of the modules that depend on them (the
+        project's docs / dispatcher notes say how). Shared inputs every check
+        reads (content / data packs, schemas, build config, test fixtures) or
+        any doubt → the full checks. A clean rebase can still break the build
+        (another change may conflict semantically), so never skip the build.
+      Then `git push origin HEAD:{{MAIN_BRANCH}}`,
       `run-log.sh set {{RUN_FILE}} merged "$(git rev-parse HEAD)"`,
       `land-lock.sh release {{RUN_FILE}}`. Go to step 8.
       - Push rejected (someone pushed outside the lock): release, back to 1.
