@@ -14,6 +14,8 @@
 #   agent-mutex.sh release <holder>       # exit 0 = released, 1 = not ours
 set -euo pipefail
 
+. "$(dirname "${BASH_SOURCE[0]}")/record-index.sh"
+
 # A lock is only held across a decision + dispatch, so anything older than this
 # belongs to a session that died mid-decision and may be reclaimed.
 LOCK_STALE_MINUTES="${AGENT_LOCK_STALE_MINUTES:-15}"
@@ -35,8 +37,6 @@ ensure_excluded() {
   grep -qxF '.claude/agent-lock/' "$exclude" 2>/dev/null || \
     echo '.claude/agent-lock/' >>"$exclude"
 }
-
-field() { sed -n "s/^$2:[[:space:]]*//p" "$1" | head -1; }
 
 # Minutes since an ISO-8601 timestamp. Unparseable or in the future -> -1, which
 # every caller treats as "nobody is credibly heartbeating this".
@@ -79,16 +79,15 @@ activity() {
   esac
 
   local -a lines=()
-  local f status upd age state
-  for f in "$recs"/*.md; do
-    [ -e "$f" ] || continue
-    status="$(field "$f" status)"
+  local index f status upd lbl age state
+  index="$(record_index "$recs" status updated "$label")"
+  while IFS=$'\037' read -r f status upd lbl; do
+    [ -n "$f" ] || continue
     [ "$status" = "running" ] || continue
-    upd="$(field "$f" updated)"
     age="$(age_min "$upd")"
     if [ "$age" -lt 0 ] || [ "$age" -ge "$stale" ]; then state=STALE; else state=FRESH; fi
-    lines+=("$prefix: $kind $state age_min=$age file=$f $label=$(field "$f" "$label")")
-  done
+    lines+=("$prefix: $kind $state age_min=$age file=$f $label=$lbl")
+  done <<<"$index"
 
   if [ "${#lines[@]}" -eq 0 ]; then
     echo "$prefix: $kind none"

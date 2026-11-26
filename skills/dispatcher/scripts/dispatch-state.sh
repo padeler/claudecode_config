@@ -6,6 +6,7 @@ set -euo pipefail
 
 STALE_MINUTES="${DISPATCH_STALE_MINUTES:-45}"
 MUTEX="$HOME/.claude/lib/agent-mutex.sh"
+. "$HOME/.claude/lib/record-index.sh"
 
 root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 dir="$root/.claude/dispatch"
@@ -44,14 +45,11 @@ bash "$MUTEX" peer scout
 
 now="$(date -u +%s)"
 found=0
-for f in "$runs"/*.md; do
-  [ -e "$f" ] || continue
-  status="$(sed -n 's/^status:[[:space:]]*//p' "$f" | head -1)"
+index="$(record_index "$runs" status updated branch task)"
+while IFS=$'\037' read -r f status updated branch task; do
+  [ -n "$f" ] || continue
   [ "$status" = "running" ] || continue
   found=1
-  updated="$(sed -n 's/^updated:[[:space:]]*//p' "$f" | head -1)"
-  branch="$(sed -n 's/^branch:[[:space:]]*//p' "$f" | head -1)"
-  task="$(sed -n 's/^task:[[:space:]]*//p' "$f" | head -1)"
   # The heartbeat is the file's mtime, not the self-reported `updated:` field:
   # a worker proves it is alive by writing the record, and the filesystem
   # stamps that write. Workers that type a plausible time instead of running
@@ -76,7 +74,7 @@ for f in "$runs"/*.md; do
   if [ "$claimed" -ne 0 ] && [ $(( (claimed - ts) / 60 )) -ge 5 ]; then
     echo "warn: self-reported updated: is $(( (claimed - ts) / 60 ))min ahead of mtime file=$f"
   fi
-done
+done <<<"$index"
 [ "$found" -eq 1 ] || echo "run: none active"
 
 if [ "$is_git" -eq 1 ]; then

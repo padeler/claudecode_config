@@ -13,6 +13,7 @@ WINDOW_DAYS="${STANDUP_WINDOW_DAYS:-7}"
 # Commits are the noisiest section; keep the report short.
 MAX_COMMITS="${STANDUP_MAX_COMMITS:-30}"
 MUTEX="$HOME/.claude/lib/agent-mutex.sh"
+. "$HOME/.claude/lib/record-index.sh"
 
 root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 dir="$root/.claude/standup"
@@ -33,7 +34,6 @@ if git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
 fi
 
 epoch() { date -u -d "$1" +%s 2>/dev/null || echo 0; }
-field() { sed -n "s/^$2:[[:space:]]*//p" "$1" | head -1; }
 
 main_branch="main"
 if [ "$is_git" -eq 1 ]; then
@@ -79,6 +79,7 @@ fi
 
 since_e="$(epoch "$since")"
 [ "$since_e" -ne 0 ] || { echo "unparseable since: $since" >&2; exit 2; }
+since_digits="$(date -u -d "@$since_e" +%Y%m%d%H%M%S)"
 until_ts="$(date -u +%FT%TZ)"
 after="$(date -u -d "@$((since_e + 1))" +%FT%TZ)"
 # An ad-hoc --since window is a question about history, not a standup: it must
@@ -109,27 +110,32 @@ fi
 # One line per run/scan, oldest first. `status` is the vocabulary the workers
 # write: completed | blocked | failed | abandoned | running.
 records() {
-  local kind="$1" recs label out
+  local kind="$1" recs label index out
   case "$kind" in
     dispatch) recs="$root/.claude/dispatch/runs"; label=task ;;
     scout)    recs="$root/.claude/scout/scans";   label=area ;;
   esac
+  index="$(record_index "$recs" updated found status attempts branch "$label")"
   out="$(
-    for f in "$recs"/*.md; do
-      [ -e "$f" ] || continue
-      upd="$(field "$f" updated)"
-      found="$(field "$f" found)"
+    while IFS=$'\037' read -r f upd found status attempts branch lbl; do
+      [ -n "$f" ] || continue
+      # Most records are older than the window: skip canonical timestamps
+      # (YYYY-MM-DDTHH:MM:SSZ) by digit comparison before forking `date`.
+      if [[ "$upd" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
+        [ "${upd//[^0-9]/}" -le "$since_digits" ]; then
+        continue
+      fi
       [ "$(epoch "$upd")" -gt "$since_e" ] || continue
       if [ "$kind" = dispatch ]; then
         printf '%s\t%s: %s updated=%s attempts=%s branch=%s %s=%s file=%s\n' \
-          "$upd" "$kind" "$(field "$f" status)" "$upd" "$(field "$f" attempts)" \
-          "$(field "$f" branch)" "$label" "$(field "$f" "$label")" "$f"
+          "$upd" "$kind" "$status" "$upd" "$attempts" \
+          "$branch" "$label" "$lbl" "$f"
       else
         printf '%s\t%s: %s updated=%s found=%s %s=%s file=%s\n' \
-          "$upd" "$kind" "$(field "$f" status)" "$upd" "${found:-?}" \
-          "$label" "$(field "$f" "$label")" "$f"
+          "$upd" "$kind" "$status" "$upd" "${found:-?}" \
+          "$label" "$lbl" "$f"
       fi
-    done | sort | cut -f2-
+    done <<<"$index" | sort | cut -f2-
   )"
   if [ -n "$out" ]; then
     printf '%s\n' "$out"

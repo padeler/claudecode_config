@@ -9,6 +9,7 @@ STALE_MINUTES="${SCOUT_STALE_MINUTES:-45}"
 COOLDOWN_DAYS="${SCOUT_AREA_COOLDOWN_DAYS:-7}"
 BACKLOG_MAX="${SCOUT_BACKLOG_MAX:-15}"
 MUTEX="$HOME/.claude/lib/agent-mutex.sh"
+. "$HOME/.claude/lib/record-index.sh"
 
 root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 dir="$root/.claude/scout"
@@ -51,13 +52,11 @@ bash "$MUTEX" peer dispatch
 
 now="$(date -u +%s)"
 active=0
-for f in "$scans"/*.md; do
-  [ -e "$f" ] || continue
-  status="$(sed -n 's/^status:[[:space:]]*//p' "$f" | head -1)"
+index="$(record_index "$scans" status updated area found)"
+while IFS=$'\037' read -r f status updated area found; do
+  [ -n "$f" ] || continue
   [ "$status" = "running" ] || continue
   active=1
-  updated="$(sed -n 's/^updated:[[:space:]]*//p' "$f" | head -1)"
-  area="$(sed -n 's/^area:[[:space:]]*//p' "$f" | head -1)"
   ts="$(date -u -d "$updated" +%s 2>/dev/null || echo 0)"
   age=$(( (now - ts) / 60 ))
   # Unparseable, in the future (clock skew / hand-edited), or simply old ->
@@ -68,24 +67,20 @@ for f in "$scans"/*.md; do
     state=FRESH
   fi
   echo "scan: $state age_min=$age file=$f area=$area"
-done
+done <<<"$index"
 [ "$active" -eq 1 ] || echo "scan: none active"
 
 # Coverage: last finished scan per area, newest first. Areas listed here are on
 # cooldown unless nothing else is left.
 cutoff=$(( now - COOLDOWN_DAYS * 86400 ))
-for f in "$scans"/*.md; do
-  [ -e "$f" ] || continue
-  status="$(sed -n 's/^status:[[:space:]]*//p' "$f" | head -1)"
+while IFS=$'\037' read -r f status updated area found; do
+  [ -n "$f" ] || continue
   [ "$status" = "running" ] && continue
-  area="$(sed -n 's/^area:[[:space:]]*//p' "$f" | head -1)"
-  updated="$(sed -n 's/^updated:[[:space:]]*//p' "$f" | head -1)"
-  found="$(sed -n 's/^found:[[:space:]]*//p' "$f" | head -1)"
   ts="$(date -u -d "$updated" +%s 2>/dev/null || echo 0)"
   fresh=cold
   [ "$ts" -gt "$cutoff" ] && fresh=cooldown
   echo "covered: $area $fresh last=$updated status=$status found=${found:-0}"
-done | sort -u
+done <<<"$index" | sort -u
 
 todo="$root/TODOs.md"
 todo_items=0
