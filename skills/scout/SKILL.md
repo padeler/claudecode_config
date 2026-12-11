@@ -1,6 +1,6 @@
 ---
 name: scout
-description: Idempotent backlog scout. Investigates the project it is started in (markdown docs, existing issues, codebase, and the running app via Playwright/scripts/probes) to find real bugs and worthwhile improvements, then files them as small self-contained units — as GitHub issues if the project uses them, otherwise in TODOs.md. Never implements anything. Complementary to the dispatcher, which consumes what this produces. Invoke when the user says "scout", "find work", "look for bugs/improvements", or via /loop.
+description: Idempotent backlog scout. Investigates the project it is started in (markdown docs, existing issues, codebase, and the running app via Playwright/scripts/probes) to find real bugs and worthwhile improvements, then files them as small self-contained units — as GitHub issues if the project uses them, otherwise in TODOs.md. Also has a `review` lens that code-reviews recently merged changes (walking further back once the latest week is reviewed) and files its findings as `needs-discussion` issues for the user to triage. Never implements anything. Complementary to the dispatcher, which consumes what this produces. Invoke when the user says "scout", "find work", "look for bugs/improvements", or via /loop.
 ---
 
 # Scout
@@ -36,7 +36,8 @@ to `.git/info/exclude` (state stays local, the repo stays clean), and prints:
 `root`, `main_branch`, `lock` (the mutex shared with the dispatcher), one `scan:`
 line per active scan, a `peer: dispatch ...` line for any in-flight dispatch run,
 one `covered:` line per focus area already scanned, `todos_file:`, `gh:`,
-`output:`, `backlog:`, `current_branch:` and `worktree:`.
+`output:`, `backlog:`, `review_ref:`, `review:`, `current_branch:` and
+`worktree:`.
 
 Also call `ListAgents` — it lists live agents spawned by this session (and other
 local sessions), which the files cannot know about. A live *dispatch* worker
@@ -79,13 +80,38 @@ Candidate areas — keep only the ones this project actually has:
 
 `ui-ux` · `accessibility` · `frontend-correctness` · `api-contract` ·
 `backend-correctness` · `error-handling` · `data-integrity` · `performance` ·
-`security-hygiene` · `test-coverage` · `config-deployment` · `dx-docs`
+`security-hygiene` · `test-coverage` · `config-deployment` · `dx-docs` ·
+`review` (see below)
 
 Choose the area that is **least recently covered** (`covered: ... cooldown` lines
 are on cooldown; prefer a `cold` or unlisted area) and **most connected to the
 project's stated goal** — read `README.md`, `CLAUDE.md`, `PLAN.md`, the roadmap,
 and the open issues to know what that goal is. If the user named an area when
 invoking the skill, use theirs.
+
+### The `review` lens
+
+Code review of what was recently merged to main, instead of probing one area.
+
+- **Window** — the state script decides it and prints it as
+  `review: <forward|backward> from=<sha|root> to=<sha> commits=N`. Reviews
+  cover one contiguous block of main's first-parent history:
+  - first review: the last `SCOUT_REVIEW_WINDOW_DAYS` (7) days of merges;
+  - `forward`: merges landed since the newest review — always taken first;
+  - `backward`: the latest work is already reviewed, so step one window further
+    back;
+  - capped at `SCOUT_REVIEW_MAX_COMMITS` (20) commits, adjacent to the block.
+- **Skip it** when `review: exhausted` (whole history reviewed),
+  `review: unavailable`, or `commits=0`.
+- **Selection** — it competes with the other areas on the normal cooldown. Pass
+  `review` explicitly (`scout review`) to run it now.
+- **Findings** never feed the dispatcher directly: issues get the
+  `needs-discussion` label (which the dispatchers skip) and no `ready`, so the
+  user reviews them first. In `todos-md` mode nothing is written to
+  `TODOs.md` — the dispatcher would consume it — findings stay in the scan
+  record and the report.
+- Fill the prompt with `references/review-prompt.md` instead of
+  `scout-prompt.md`.
 
 ## 3. Build the dedupe set
 
@@ -120,9 +146,15 @@ found: 0
 ## Findings
 ```
 
+A `review` scan also carries the window in its frontmatter — `review_from:` and
+`review_to:`, copied verbatim from the `review:` line. The state script reads
+them from `completed` review scans to pick the next window, so never edit them
+after dispatch.
+
 ## 5. Dispatch
 
-Fill `references/scout-prompt.md` and pass it as the Agent prompt:
+Fill `references/scout-prompt.md` (`references/review-prompt.md` for
+`review`) and pass it as the Agent prompt:
 
 - `{{OUTPUT}}` is the `output:` value from §0, verbatim — the agent must not
   re-decide where findings go.
@@ -148,7 +180,8 @@ why nothing was), the scan file, and the current backlog depth.
   not a finding.
 - **No decisions for the user.** Anything needing a product call, a design
   choice, or a dependency/architecture change goes into the report to the user,
-  not into the tracker.
+  not into the tracker. The one exception is `review`: its issues are labelled
+  `needs-discussion` precisely so the user decides.
 
 ## Under /loop
 
